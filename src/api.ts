@@ -6,12 +6,14 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
 import type { LoggerService } from '@deepseek-ai/cordis'
-import type { CharacterRecord, Play, Preset, SwipeBranchSummary, WorldBookRecord } from './types.ts'
+import type { CharacterMemory, CharacterRecord, Play, PlayCheckpoint, PlayerProfile, Preset, SwipeBranchSummary, WorldBookRecord } from './types.ts'
 import { TavernStorage, newId, nowIso } from './storage.ts'
 import { normalizeCard, parseCardInput, avatarDataUrl, normalizeWorldBook, serializeWorldBookFile, importPreset, serializePreset, serializeCharacterCard } from './cardcodec.ts'
 import { encodePngCardResult } from './png.ts'
-import { playLorebookIds, TavernSessionRuntime } from './play.ts'
+import { memorySource, playLorebookIds, reviewWindow, storyPoint, TavernSessionRuntime } from './play.ts'
+import { playerName, renderCardText } from './prompt.ts'
 import { importTauriTavernData } from './tauritavern.ts'
 import { badRequest, TavernUserError } from './errors.ts'
 import type { TavernConfig } from './config.ts'
@@ -147,6 +149,12 @@ export interface PlayCreateInput {
   narratorEnabled?: boolean
   multiAgent?: boolean
   greetingIndex?: number
+  /** Player-profile selection: id to bind, null to clear, undefined to keep. */
+  playerProfileId?: string | null
+  /** Author's note patch: string to set, undefined to keep. */
+  authorNote?: string
+  /** Group-reply policy patch (`main`/`others` each `auto` or `click`). */
+  groupReply?: { main?: string; others?: string }
 }
 
 /** Strip a stored swipe branch down to its client-facing summary. */
@@ -160,6 +168,150 @@ function toSwipeSummary(branch: import('./types.ts').SwipeBranch): SwipeBranchSu
     updatedAt: branch.updatedAt,
     ...(branch.error !== undefined ? { error: branch.error } : {}),
   }
+}
+
+/**
+ * Resolve a player-profile selection onto a play (对照 dist `playerProfilePatch`):
+ * undefined keeps the current binding, null clears it, an id snapshots the
+ * profile record onto the play.
+ * @param storage - the record store.
+ * @param id - the request's `playerProfileId` value.
+ * @returns the patch to spread onto the play.
+ */
+function playerProfilePatch(
+  storage: TavernStorage,
+  id: unknown,
+): Partial<Pick<Play, 'playerProfile' | 'playerProfileId'>> {
+  if (id === undefined) return {}
+  if (id === null) return { playerProfile: undefined, playerProfileId: undefined }
+  const profile = typeof id === 'string' ? storage.getPlayerProfile(id) : undefined
+  if (profile === undefined) throw badRequest('玩家档案不存在')
+  return { playerProfile: { ...profile }, playerProfileId: profile.id }
+}
+
+/**
+ * Validate an author-note patch (对照 dist `authorNotePatch`): a trimmed
+ * string of at most 12,000 characters, empty clearing the note.
+ * @param note - the request's `authorNote` value.
+ * @returns the patch to spread onto the play.
+ */
+function authorNotePatch(note: unknown): Partial<Pick<Play, 'authorNote'>> {
+  if (note === undefined) return {}
+  if (typeof note !== 'string' || note.length > 12000) {
+    throw badRequest('作者注须为 12,000 字符以内的文本')
+  }
+  return { authorNote: note.trim() || undefined }
+}
+
+/**
+ * Validate a group-reply patch (对照 dist 的 `["auto", "click"]` 校验).
+ * @param value - the request's `groupReply` value.
+ * @returns the patch to spread onto the play.
+ */
+function groupReplyPatch(value: unknown): Partial<Pick<Play, 'groupReply'>> {
+  if (value === undefined) return {}
+  const config = value as { main?: unknown; others?: unknown } | null
+  const modes = ['auto', 'click']
+  if (config === null
+    || !(['main', 'others'] as const).every(key => modes.includes(config[key] as string))) {
+    throw badRequest('群聊回复方式无效')
+  }
+  return { groupReply: { main: config.main as 'auto' | 'click', others: config.others as 'auto' | 'click' } }
+}
+
+/**
+ * Resolve the greeting selection for a play (对照 dist `openingForPlay`):
+ * `0` = first message, positive = alternate greeting, `-1` = a blank opening.
+ * The stored text is card text with `{{user}}`/`{{char}}` already expanded.
+ * @param bodyIndex - the request's `greetingIndex`, or undefined for the first non-empty greeting.
+ * @param data - the main character's card data.
+ * @param userName - the player name used for card-text expansion.
+ * @returns the greeting fields to spread onto the play.
+ */
+function openingForPlay(
+  bodyIndex: unknown,
+  data: CharacterRecord['card']['data'] | undefined,
+  userName: string,
+): Pick<Play, 'greetingIndex'> & { greeting?: string } {
+  const source = data === undefined ? [] : [data.first_mes, ...(data.alternate_greetings ?? [])]
+  const firstAvailable = source.findIndex(text => text.trim() !== '')
+  const index = typeof bodyIndex === 'number' && Number.isInteger(bodyIndex) ? bodyIndex : firstAvailable
+  if (!Number.isInteger(index) || index < -1 || index >= source.length || (index >= 0 && !(source[index] ?? '').trim())) {
+    throw badRequest('所选开场不存在，请重新选择')
+  }
+  return {
+    greetingIndex: index,
+    ...(index >= 0 && data !== undefined
+      ? { greeting: renderCardText((source[index] ?? '').trim(), data.name, userName) }
+      : {}),
+  }
+}
+
+/** Whether two event snapshots describe the same log (对照 dist `sameConversationEvents`). */
+function sameConversationEvents(
+  left: readonly { seq?: unknown }[],
+  right: readonly { seq?: unknown }[],
+): boolean {
+  return left.length === right.length && left.every((event, index) => event.seq === right[index]?.seq)
+}
+
+const REQUEST_ID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+
+/**
+ * Shared body handling for both checkpoint-save routes (对照 dist
+ * `messages/checkpoint`): a message point, a display name, and a UUID
+ * operation id making retries idempotent.
+ * @param runtime - the session runtime.
+ * @param playId - the play to checkpoint.
+ * @param body - the decoded request body.
+ * @returns the stored checkpoint's client label.
+ */
+async function saveCheckpointRequest(
+  runtime: TavernSessionRuntime,
+  playId: string,
+  body: Record<string, unknown> | undefined,
+): Promise<Pick<PlayCheckpoint, 'id' | 'name' | 'point' | 'createdAt'>> {
+  const point = storyPoint(body?.point)
+  if (typeof body?.sourceSessionId !== 'string') throw badRequest('缺少会话版本')
+  if (typeof body.requestId !== 'string' || !REQUEST_ID_PATTERN.test(body.requestId)) {
+    throw badRequest('缺少有效的操作编号')
+  }
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  if (!name || name.length > 100) throw badRequest('请输入 1–100 字的存档名')
+  return runtime.saveCheckpoint(playId, {
+    sourceSessionId: body.sourceSessionId,
+    point,
+    name,
+    requestId: body.requestId,
+  })
+}
+
+/**
+ * Shared body handling for the branch route (对照 dist `messages/branch`):
+ * fork from a stored checkpoint (`checkpointId`) or a message point, keyed by
+ * a UUID operation id so retries answer with the first branch.
+ * @param runtime - the session runtime.
+ * @param playId - the play to branch from.
+ * @param body - the decoded request body.
+ * @returns the created (or previously created) branch play.
+ */
+async function branchRequest(
+  runtime: TavernSessionRuntime,
+  playId: string,
+  body: Record<string, unknown> | undefined,
+): Promise<Play> {
+  const checkpointId = typeof body?.checkpointId === 'string' ? body.checkpointId : undefined
+  const point = checkpointId === undefined ? storyPoint(body?.point) : undefined
+  if (checkpointId === undefined && typeof body?.sourceSessionId !== 'string') throw badRequest('缺少会话版本')
+  if (typeof body?.requestId !== 'string' || !REQUEST_ID_PATTERN.test(body.requestId)) {
+    throw badRequest('缺少有效的操作编号')
+  }
+  return runtime.branchFromCheckpoint(playId, {
+    sourceSessionId: typeof body?.sourceSessionId === 'string' ? body.sourceSessionId : '',
+    ...(point !== undefined ? { point } : {}),
+    ...(checkpointId !== undefined ? { checkpointId } : {}),
+    requestId: body.requestId,
+  })
 }
 
 const PRESET_NUMBER_KEYS = [
@@ -283,6 +435,7 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
       const plays = storage.listPlays()
       return sendJson(res, 200, {
         characters: storage.listCharacters(),
+        playerProfiles: storage.listPlayerProfiles(),
         lorebooks: storage.listLorebooks(),
         presets: storage.listPresets(),
         plays: plays.map(play => ({
@@ -290,6 +443,14 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
           title: play.title,
           characterIds: play.characterIds,
           lorebookIds: playLorebookIds(play),
+          presetId: play.presetId,
+          playerProfile: play.playerProfile,
+          playerProfileId: play.playerProfileId,
+          authorNote: play.authorNote,
+          greetingIndex: play.greetingIndex,
+          characterMemories: play.characterMemories ?? {},
+          contextExclusions: play.contextExclusions,
+          groupReply: play.groupReply,
           narratorEnabled: play.narratorEnabled,
           multiAgent: play.multiAgent,
           sessionId: play.sessionId,
@@ -301,6 +462,46 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
         multiAgentAvailable: deps.multiAgentAvailable(),
         swipes: (storage.snapshot().branches ?? []).map(toSwipeSummary),
       })
+    }
+
+    // ── player profiles (玩家档案) ──
+    if (seg[1] === 'player-profiles') {
+      if (seg.length === 2 && method === 'POST') {
+        const body = (await readJsonBody(req)) as { name?: unknown; description?: unknown } | undefined
+        const name = typeof body?.name === 'string' ? body.name.trim() : ''
+        const description = body?.description ?? ''
+        if (!name || name.length > 80 || /[\r\n]/.test(name)) {
+          return sendError(res, 400, '玩家名称须为 1–80 字符的单行文本')
+        }
+        if (typeof description !== 'string' || description.length > 12000) {
+          return sendError(res, 400, '玩家描述须为 12,000 字符以内的文本')
+        }
+        const profile: PlayerProfile = { id: newId('player'), name, description: description.trim() }
+        await storage.upsertPlayerProfile(profile)
+        return sendJson(res, 201, profile)
+      }
+      if (seg.length === 3 && method === 'PUT') {
+        const body = (await readJsonBody(req)) as { name?: unknown; description?: unknown } | undefined
+        const existing = storage.getPlayerProfile(seg[2]!)
+        if (existing === undefined) return sendError(res, 404, '玩家档案不存在')
+        const name = typeof body?.name === 'string' ? body.name.trim() : existing.name
+        const description = body?.description ?? existing.description
+        if (!name || name.length > 80 || /[\r\n]/.test(name)) {
+          return sendError(res, 400, '玩家名称须为 1–80 字符的单行文本')
+        }
+        if (typeof description !== 'string' || description.length > 12000) {
+          return sendError(res, 400, '玩家描述须为 12,000 字符以内的文本')
+        }
+        const profile: PlayerProfile = { ...existing, name, description: description.trim() }
+        await storage.upsertPlayerProfile(profile)
+        return sendJson(res, 200, profile)
+      }
+      if (seg.length === 3 && method === 'DELETE') {
+        const existing = storage.getPlayerProfile(seg[2]!)
+        if (existing === undefined) return sendError(res, 404, '玩家档案不存在')
+        await storage.deletePlayerProfile(seg[2]!)
+        return sendJson(res, 200, { ok: true })
+      }
     }
 
     // ── local TauriTavern data-directory import ──
@@ -579,12 +780,8 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
         }
         const main = characters.find(c => c.id === body.characterIds[0])
         const mainData = main?.card.data
-        const greetings = mainData !== undefined
-          ? [mainData.first_mes, ...(mainData.alternate_greetings ?? [])].filter(g => g !== '')
-          : []
-        const greetingIndex = typeof body.greetingIndex === 'number' && Number.isInteger(body.greetingIndex)
-          ? body.greetingIndex
-          : 0
+        const profile = playerProfilePatch(storage, body.playerProfileId)
+        const opening = openingForPlay(body.greetingIndex, mainData, playerName(profile))
         const title = typeof body.title === 'string' && body.title.trim() !== ''
           ? body.title.trim()
           : mainData?.name ?? '新酒馆'
@@ -598,8 +795,10 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
           narratorEnabled: body.narratorEnabled ?? false,
           multiAgent: body.multiAgent ?? false,
           sessionId,
-          greetingIndex,
-          ...(greetings[greetingIndex] !== undefined ? { greeting: greetings[greetingIndex] } : {}),
+          ...profile,
+          ...authorNotePatch(body.authorNote),
+          ...groupReplyPatch(body.groupReply),
+          ...opening,
           createdAt: nowIso(),
           updatedAt: nowIso(),
         }
@@ -646,6 +845,174 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
         const play = await runtime.editAssistant(seg[2]!, seg[4]!, body.text)
         return sendJson(res, 200, { play })
       }
+      // Story checkpoints: list, save at a message point, and rewind (对照 dist).
+      if (seg.length === 4 && seg[3] === 'checkpoints') {
+        if (method === 'GET') {
+          return sendJson(res, 200, runtime.listCheckpoints(seg[2]!))
+        }
+        if (method === 'POST') {
+          const body = (await readJsonBody(req)) as Record<string, unknown> | undefined
+          return sendJson(res, 201, await saveCheckpointRequest(runtime, seg[2]!, body))
+        }
+      }
+      // Open (rewind) the play onto a stored checkpoint (session fork).
+      if (seg.length === 5 && seg[3] === 'checkpoints' && method === 'POST') {
+        return sendJson(res, 200, { play: await runtime.openCheckpoint(seg[2]!, seg[4]!) })
+      }
+      // Checkpoint at a message point (对照 dist `messages/checkpoint`).
+      if (seg.length === 5 && seg[3] === 'messages' && seg[4] === 'checkpoint' && method === 'POST') {
+        const body = (await readJsonBody(req)) as Record<string, unknown> | undefined
+        return sendJson(res, 201, await saveCheckpointRequest(runtime, seg[2]!, body))
+      }
+      // Branch: fork a new play from a checkpoint or a message point (对照 dist `messages/branch`).
+      if (seg.length === 5 && seg[3] === 'messages' && seg[4] === 'branch' && method === 'POST') {
+        const body = (await readJsonBody(req)) as Record<string, unknown> | undefined
+        return sendJson(res, 201, await branchRequest(runtime, seg[2]!, body))
+      }
+      // Save one character's memory book + review settings (对照 dist `memories` PUT).
+      if (seg.length === 5 && seg[3] === 'memories' && method === 'PUT') {
+        const body = (await readJsonBody(req)) as Record<string, unknown> | undefined
+        const play = storage.getPlay(seg[2]!)
+        if (play === undefined) return sendError(res, 404, '酒馆会话不存在')
+        let characterId: string
+        try {
+          characterId = decodeURIComponent(seg[4]!)
+        } catch {
+          return sendError(res, 400, '角色 ID 编码无效')
+        }
+        if (!play.characterIds.includes(characterId) || storage.getCharacter(characterId) === undefined) {
+          return sendError(res, 400, '请先将角色加入当前会话')
+        }
+        const typed = (body ?? {}) as {
+          expectedUpdatedAt?: unknown
+          enabled?: unknown
+          book?: unknown
+          name?: unknown
+          autoReview?: { enabled?: unknown; interval?: unknown }
+          requestReview?: unknown
+          draftSource?: unknown
+          dismissAutomaticIds?: unknown
+        }
+        if (typed.expectedUpdatedAt !== play.updatedAt) {
+          return sendError(res, 409, '会话已变化，请重新打开经历记忆')
+        }
+        if (typeof typed.enabled !== 'boolean' || typeof typed.book !== 'object' || typed.book === null) {
+          return sendError(res, 400, '缺少经历内容或启用状态')
+        }
+        const book = validated('角色经历', () => normalizeWorldBook(typed.book))
+        if (book.entries.length > 200 || JSON.stringify(book).length > 200000) {
+          return sendError(res, 400, '经历内容过长，请分批整理')
+        }
+        const events = await runtime.liveEvents(play)
+        const window = reviewWindow(events)
+        // A draft-carrying save must match the conversation it was drafted
+        // from; anything else means the story branched since (对照 dist).
+        const summarySource = typed.draftSource !== undefined && typed.draftSource !== null
+          ? memorySource(window.prefix, play.sessionId)
+          : undefined
+        if (summarySource !== undefined && !isDeepStrictEqual(typed.draftSource, summarySource)) {
+          return sendError(res, 409, '对话来源已变化，请重新总结')
+        }
+        const previous = play.characterMemories?.[characterId]
+        const autoReviewInput = typed.autoReview
+        if (autoReviewInput !== undefined && (typeof autoReviewInput?.enabled !== 'boolean'
+          || !Number.isInteger(autoReviewInput.interval)
+          || (autoReviewInput.interval as number) < 2
+          || (autoReviewInput.interval as number) > 50)) {
+          return sendError(res, 400, '检查间隔须为 2 到 50 轮')
+        }
+        if (typed.requestReview !== undefined && typeof typed.requestReview !== 'boolean') {
+          return sendError(res, 400, '重查标记无效')
+        }
+        if (typed.requestReview === true && (typed.enabled !== true || autoReviewInput?.enabled !== true)) {
+          return sendError(res, 400, '请先启用角色经历和自动检查')
+        }
+        // First-time enable anchors the review cursor at the current turn;
+        // 重查 rewinds it to zero so the next turn re-checks everything.
+        const autoReview = autoReviewInput !== undefined ? {
+          ...previous?.autoReview,
+          enabled: autoReviewInput.enabled as boolean,
+          interval: autoReviewInput.interval as number,
+          ...(previous?.autoReview?.enabled !== true && autoReviewInput.enabled === true
+            ? { checkedTurns: window.turns, cursor: memorySource(window.prefix, play.sessionId) }
+            : {}),
+        } : previous?.autoReview
+        if (typed.requestReview === true && autoReview !== undefined) {
+          Object.assign(autoReview, { requested: true, checkedTurns: 0, cursor: memorySource([], play.sessionId) })
+        }
+        const dismissed = Array.isArray(typed.dismissAutomaticIds)
+          ? typed.dismissAutomaticIds as string[]
+          : undefined
+        const memory: CharacterMemory = {
+          ...previous,
+          ...(summarySource !== undefined ? { summarySource } : {}),
+          autoReview,
+          ...(previous?.curation !== undefined
+            ? {
+                curation: {
+                  ...previous.curation,
+                  entries: previous.curation.entries.map(entry => ({
+                    ...entry,
+                    disable: entry.disable === true || dismissed?.includes(entry.uid) === true,
+                  })),
+                },
+              }
+            : {}),
+          automaticEntries: (previous?.automaticEntries ?? []).map(entry => ({
+            ...entry,
+            disable: entry.disable === true || dismissed?.includes(entry.uid) === true,
+          })),
+          enabled: typed.enabled as boolean,
+          name: typeof typed.name === 'string' ? typed.name.slice(0, 200) : '角色经历',
+          book,
+          source: memorySource(events, play.sessionId),
+          suspended: false,
+          updatedAt: nowIso(),
+        }
+        const updated: Play = {
+          ...play,
+          characterMemories: { ...play.characterMemories, [characterId]: memory },
+          updatedAt: nowIso(),
+        }
+        // A queued message between reading the history and saving must not be
+        // silently dropped by the version bump (对照 dist 的会话并发检查).
+        const agent = runtime.getDirector(play.id)
+        if (agent !== undefined
+          && (agent.status !== 'idle' || !sameConversationEvents(agent.session.snapshotEvents(), events))) {
+          return sendError(res, 409, '会话已有新消息，请刷新后保存经历')
+        }
+        await storage.upsertPlay(updated)
+        return sendJson(res, 200, updated)
+      }
+      // Draft one character's new memories from completed dialogue (对照 dist `memory-draft`).
+      if (seg.length === 4 && seg[3] === 'memory-draft' && method === 'POST') {
+        const body = (await readJsonBody(req)) as { characterId?: unknown; startMessageId?: unknown } | undefined
+        if (typeof body?.characterId !== 'string') return sendError(res, 400, '请选择角色')
+        if (body.startMessageId !== undefined && typeof body.startMessageId !== 'string') {
+          return sendError(res, 400, '剧情起点无效')
+        }
+        return sendJson(res, 200, await runtime.draftCharacterMemory(
+          seg[2]!,
+          body.characterId,
+          body.startMessageId as string | undefined,
+        ))
+      }
+      // Click a portrait: request one generation from that character (对照 dist `enter`).
+      if (seg.length === 4 && seg[3] === 'enter' && method === 'POST') {
+        const body = (await readJsonBody(req)) as { characterId?: unknown; expectedUpdatedAt?: unknown } | undefined
+        if (typeof body?.characterId !== 'string' || typeof body?.expectedUpdatedAt !== 'string') {
+          return sendError(res, 400, '需要角色与会话版本')
+        }
+        const play = await runtime.enterCharacter(seg[2]!, body.characterId, body.expectedUpdatedAt)
+        return sendJson(res, 200, play)
+      }
+      // Group-chat send (对照 dist `group-send`).
+      if (seg.length === 4 && seg[3] === 'group-send' && method === 'POST') {
+        const body = (await readJsonBody(req)) as { text?: unknown } | undefined
+        if (typeof body?.text !== 'string' || body.text.trim() === '') return sendError(res, 400, '消息不能为空')
+        await runtime.sendGroupMessage(seg[2]!, body.text)
+        return sendJson(res, 200, { ok: true })
+      }
       // Activate (create or resume) the play's director session.
       if (seg.length === 4 && seg[3] === 'activate' && method === 'POST') {
         const play = storage.getPlay(seg[2]!)
@@ -658,6 +1025,17 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
         if (body === undefined) return sendError(res, 400, '缺少请求体')
         const existing = storage.getPlay(seg[2]!)
         if (existing === undefined) return sendError(res, 404, '酒馆会话不存在')
+        if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt) {
+          return sendError(res, 409, '会话设置已变化，请重新打开设置后再保存')
+        }
+        for (const key of ['narratorEnabled', 'multiAgent']) {
+          if (body[key] !== undefined && typeof body[key] !== 'boolean') {
+            return sendError(res, 400, '模式必须是开关')
+          }
+        }
+        if (body.multiAgent === true && !deps.multiAgentAvailable()) {
+          return sendError(res, 400, '当前环境未启用多角色支持')
+        }
         const characterIds = Array.isArray(body.characterIds)
           ? body.characterIds as string[]
           : existing.characterIds
@@ -685,6 +1063,9 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
         }
         const updated: Play = {
           ...existing,
+          ...playerProfilePatch(storage, body.playerProfileId),
+          ...authorNotePatch(body.authorNote),
+          ...groupReplyPatch(body.groupReply),
           ...(typeof body.title === 'string' && body.title.trim() !== '' ? { title: body.title.trim() } : {}),
           characterIds,
           lorebookIds,
@@ -714,7 +1095,7 @@ export async function tavernHandler(deps: TavernApiDeps, req: IncomingMessage, r
           : undefined
         await storage.setDefaultPreset(defaultPresetId)
       }
-      if (body.style === 'dsh' || body.style === 'classic') await storage.setStyle(body.style)
+      if (body.style === 'dsh' || body.style === 'classic' || body.style === 'nvt') await storage.setStyle(body.style)
       return sendJson(res, 200, { ok: true })
     }
 

@@ -27,6 +27,10 @@ const play = (id, characterIds, presetId) => ({
   sessionId: 'tavern-x', createdAt: nowIso(), updatedAt: nowIso(),
   ...(presetId ? { presetId } : {}),
 })
+const profile = (id, name) => ({ id, name, description: 'd' })
+const checkpoint = (id, playId, name) => ({
+  id, playId, name, point: { kind: 'user', id: 'msg-1' }, createdAt: nowIso(),
+})
 
 // 鈹€鈹€ 1. round trip through disk 鈹€鈹€
 {
@@ -144,6 +148,65 @@ const play = (id, characterIds, presetId) => ({
   const read = Date.now() - t1
   check('1132-record library round trips', reloaded.size() === 1132, `size=${reloaded.size()}`)
   log.push(`INFO  scale: migrate ${wrote}ms, cold load ${read}ms`)
+}
+
+// ── 8. player profiles + checkpoints round trip through disk ──
+{
+  const dir = join(root, 'night-voyage')
+  const a = await LibraryStore.open(dir, quiet)
+  await a.putPlayerProfile(profile('profile-1', '旅人'))
+  await a.putPlayerProfile(profile('profile-2', '航海者'))
+  await a.putCheckpoint(checkpoint('ck-1', 'play-1', '起航'))
+  await a.putCheckpoint(checkpoint('ck-2', 'play-1', '入港'))
+  await a.putCheckpoint(checkpoint('ck-3', 'play-2', '重逢'))
+
+  const b = await LibraryStore.open(dir, quiet)
+  check('player profiles round trip', b.playerProfiles().length === 2 && b.playerProfile('profile-1')?.name === '旅人')
+  check('checkpoints list by play', b.checkpoints('play-1').length === 2, `n=${b.checkpoints('play-1').length}`)
+  check('checkpoints list all', b.checkpoints().length === 3, `n=${b.checkpoints().length}`)
+  check('checkpoint round trips by id', b.checkpoint('ck-3')?.name === '重逢')
+
+  await b.dropCheckpoint('ck-1')
+  check('checkpoint delete removes from index', b.checkpoint('ck-1') === undefined && b.checkpoints('play-1').length === 1)
+  await b.dropPlayerProfile('profile-2')
+  check('player profile delete removes from index', b.playerProfile('profile-2') === undefined && b.playerProfiles().length === 1)
+  check('no temp files left in new collections',
+    readdirSync(join(dir, 'playerProfiles')).every(f => f.endsWith('.json'))
+    && readdirSync(join(dir, 'checkpoints')).every(f => f.endsWith('.json')))
+}
+
+// ── 9. TavernStorage facade for the new collections ──
+{
+  const dir = join(root, 'night-voyage-cascade')
+  const store = await LibraryStore.open(dir, quiet)
+  const section = { ...emptyDatabase() }
+  const scope = {
+    get: () => section,
+    update: async patch => { section = { ...section, ...patch } },
+    replace: async next => { section = next },
+  }
+  const storage = new TavernStorage(store, scope)
+
+  await storage.upsertPlayerProfile(profile('profile-x', 'X'))
+  await storage.upsertPlayerProfile(profile('profile-y', 'Y'))
+  await storage.upsertPlay({ ...play('play-x', ['char-x'], undefined), playerProfileId: 'profile-x', playerProfile: profile('profile-x', 'X') })
+  await storage.upsertCheckpoint(checkpoint('ck-x', 'play-x', '存档'))
+
+  check('storage lists player profiles', storage.listPlayerProfiles().length === 2)
+  check('storage gets a player profile', storage.getPlayerProfile('profile-x')?.name === 'X')
+  check('storage lists checkpoints by play', storage.listCheckpoints('play-x').length === 1)
+  check('storage gets a checkpoint', storage.getCheckpoint('ck-x')?.point.kind === 'user')
+  check('snapshot includes new collections',
+    storage.snapshot().playerProfiles.length === 2 && storage.snapshot().checkpoints.length === 1)
+
+  await storage.deletePlayerProfile('profile-x')
+  const after = storage.getPlay('play-x')
+  check('deleting a player profile unbinds it from plays',
+    !('playerProfileId' in after) && !('playerProfile' in after))
+  await storage.deleteCheckpoint('ck-x')
+  check('deleting a checkpoint removes it', storage.getCheckpoint('ck-x') === undefined)
+  await storage.deletePlay('play-x')
+  check('deleting a play drops its checkpoints', storage.listCheckpoints().length === 0)
 }
 
 rmSync(root, { recursive: true, force: true })

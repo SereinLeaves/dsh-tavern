@@ -78,7 +78,7 @@ export function normalizePrefs(input: unknown): PrefsDocument {
   if (typeof raw.defaultPresetId === 'string' && raw.defaultPresetId !== '') {
     prefs.defaultPresetId = raw.defaultPresetId
   }
-  if (raw.style === 'dsh' || raw.style === 'classic') prefs.style = raw.style
+  if (raw.style === 'dsh' || raw.style === 'classic' || raw.style === 'nvt') prefs.style = raw.style
   return prefs
 }
 

@@ -63,7 +63,8 @@ import { PrefsStore } from './prefs.ts'
 import { AvatarStore } from './avatarstore.ts'
 import { tavernHandler } from './api.ts'
 import { importTauriTavernData } from './tauritavern.ts'
-import { TavernSessionRuntime } from './play.ts'
+import { TavernSessionRuntime, type StreamLlmChunk } from './play.ts'
+import { conflict } from './errors.ts'
 import { ensureTavernPreset } from './tavern-preset.ts'
 import { Config, normalizeConfig, type TavernConfig } from './config.ts'
 
@@ -154,6 +155,25 @@ export class TavernService {
       storage: this.storage,
       agents: ctx.agents,
       agentPresets: ctx.agentPresets,
+      // Out-of-band memory drafting (经历草稿) rides the host LLM stream
+      // (对照 dist `ctx.llm.stream`). The dep stays OPTIONAL unlike dist's
+      // required `llm` inject: a profile without a stream-capable LLM simply
+      // cannot draft memories, and the route answers with a readable
+      // conflict. The service is probed per call (it may register after us).
+      streamLlm: request => {
+        const llm = ctx.get('llm') as
+          | { stream?: (options: Record<string, unknown>) => AsyncIterable<unknown> }
+          | undefined
+        if (typeof llm?.stream !== 'function') throw conflict('当前环境没有可用的总结模型，无法生成经历草稿')
+        return llm.stream({
+          ...request,
+          // Dist marks summarization as out-of-band (`purpose: 'compaction'`)
+          // with an empty tool history so the host treats it as a side
+          // channel, not a story turn.
+          purpose: 'compaction',
+          toolHistory: { tools: [], updates: [] },
+        }) as AsyncIterable<StreamLlmChunk>
+      },
       // Optional dependency: probed per call rather than injected, so a
       // profile without the workspace registry still runs the tavern.
       workspace: () => ctx.get('workspaceRegistry'),
@@ -277,6 +297,16 @@ export class TavernService {
   /** All stored plays. */
   listPlays() {
     return this.storage.listPlays()
+  }
+
+  /** All stored player profiles. */
+  listPlayerProfiles() {
+    return this.storage.listPlayerProfiles()
+  }
+
+  /** All stored story checkpoints, or only the ones of one play. */
+  listCheckpoints(playId?: string) {
+    return this.storage.listCheckpoints(playId)
   }
 
   /**

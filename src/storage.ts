@@ -15,7 +15,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type {
-  CharacterRecord, Play, Preset, SwipeBranch, TavernStyle, WorldBookRecord,
+  CharacterRecord, Play, PlayCheckpoint, PlayerProfile, Preset, SwipeBranch, TavernStyle, WorldBookRecord,
 } from './types.ts'
 import type { LibraryStore } from './library.ts'
 import type { PrefsScope } from './prefs.ts'
@@ -34,6 +34,10 @@ export interface TavernDatabase {
   plays: Play[]
   /** Alternative generations (swipe variants) keyed by play + fork point. */
   branches?: SwipeBranch[]
+  /** Player profiles (玩家档案). */
+  playerProfiles?: PlayerProfile[]
+  /** Story checkpoints across plays (剧情存档点). */
+  checkpoints?: PlayCheckpoint[]
   defaultPresetId?: string
   /** Tavern view style preference. */
   style?: TavernStyle
@@ -47,6 +51,8 @@ export function emptyDatabase(): TavernDatabase {
     lorebooks: [],
     presets: [],
     plays: [],
+    playerProfiles: [],
+    checkpoints: [],
   }
 }
 
@@ -91,6 +97,8 @@ export class TavernStorage {
       presets: this.library.presets(),
       plays: this.library.plays(),
       branches: this.library.branches(),
+      playerProfiles: this.library.playerProfiles(),
+      checkpoints: this.library.checkpoints(),
       ...(section.defaultPresetId !== undefined ? { defaultPresetId: section.defaultPresetId } : {}),
       ...(section.style !== undefined ? { style: section.style } : {}),
     }
@@ -218,6 +226,7 @@ export class TavernStorage {
   async deletePlay(id: string): Promise<void> {
     await this.library.dropPlay(id)
     await this.library.dropBranchesOf(id)
+    await this.library.dropCheckpointsOf(id)
   }
 
   // ── swipe branches ──
@@ -244,6 +253,51 @@ export class TavernStorage {
   /** Drop one play's branches (edits rebase history; old variants go stale). */
   deleteSwipeBranches(playId: string): Promise<void> {
     return this.library.dropBranchesOf(playId)
+  }
+
+  // ── player profiles ──
+
+  listPlayerProfiles(): PlayerProfile[] {
+    return this.library.playerProfiles()
+  }
+
+  getPlayerProfile(id: string): PlayerProfile | undefined {
+    return this.library.playerProfile(id)
+  }
+
+  upsertPlayerProfile(record: PlayerProfile): Promise<void> {
+    return this.library.putPlayerProfile(record)
+  }
+
+  async deletePlayerProfile(id: string): Promise<void> {
+    await this.library.dropPlayerProfile(id)
+    // Remove the binding from plays; the session snapshot also goes stale.
+    for (const play of this.library.plays()) {
+      if (play.playerProfileId !== id && play.playerProfile?.id !== id) continue
+      const next: Play = { ...play }
+      delete next.playerProfileId
+      delete next.playerProfile
+      await this.library.putPlay(next)
+    }
+  }
+
+  // ── checkpoints ──
+
+  /** Every checkpoint, or only the checkpoints of one play when `playId` is given. */
+  listCheckpoints(playId?: string): PlayCheckpoint[] {
+    return this.library.checkpoints(playId)
+  }
+
+  getCheckpoint(id: string): PlayCheckpoint | undefined {
+    return this.library.checkpoint(id)
+  }
+
+  upsertCheckpoint(record: PlayCheckpoint): Promise<void> {
+    return this.library.putCheckpoint(record)
+  }
+
+  deleteCheckpoint(id: string): Promise<void> {
+    return this.library.dropCheckpoint(id)
   }
 
   async setDefaultPreset(id: string | undefined): Promise<void> {

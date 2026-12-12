@@ -25,7 +25,9 @@
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeAtomic } from './atomic.ts'
-import type { CharacterRecord, Play, Preset, SwipeBranch, WorldBookRecord } from './types.ts'
+import type {
+  CharacterRecord, Play, PlayCheckpoint, PlayerProfile, Preset, SwipeBranch, WorldBookRecord,
+} from './types.ts'
 
 /** Minimal logger surface (matches the host's LoggerService shape we use). */
 export interface LibraryLogger {
@@ -40,7 +42,15 @@ export interface LibraryLogger {
 }
 
 /** The record collections held on disk, each in its own subdirectory. */
-const COLLECTIONS = ['characters', 'lorebooks', 'presets', 'plays', 'branches'] as const
+const COLLECTIONS = [
+  'characters',
+  'lorebooks',
+  'presets',
+  'plays',
+  'branches',
+  'playerProfiles',
+  'checkpoints',
+] as const
 type Collection = (typeof COLLECTIONS)[number]
 
 /**
@@ -73,6 +83,8 @@ export class LibraryStore {
     presets: new Map(),
     plays: new Map(),
     branches: new Map(),
+    playerProfiles: new Map(),
+    checkpoints: new Map(),
   }
 
   private readonly root: string
@@ -296,6 +308,52 @@ export class LibraryStore {
     const stale = this.branches().filter(branch => branch.playId === playId)
     for (const branch of stale) {
       await this.dropBranch(branch.playId, branch.key)
+    }
+  }
+
+  // ── player profiles ──
+
+  playerProfiles(): PlayerProfile[] {
+    return this.all<PlayerProfile>('playerProfiles')
+  }
+
+  playerProfile(id: string): PlayerProfile | undefined {
+    return this.maps.playerProfiles.get(id) as PlayerProfile | undefined
+  }
+
+  putPlayerProfile(record: PlayerProfile): Promise<void> {
+    return this.put('playerProfiles', record.id, record)
+  }
+
+  dropPlayerProfile(id: string): Promise<void> {
+    return this.drop('playerProfiles', id)
+  }
+
+  // ── checkpoints ──
+
+  /** Every checkpoint, or only the checkpoints of one play when `playId` is given. */
+  checkpoints(playId?: string): PlayCheckpoint[] {
+    const all = this.all<PlayCheckpoint>('checkpoints')
+    return playId === undefined ? all : all.filter(checkpoint => checkpoint.playId === playId)
+  }
+
+  checkpoint(id: string): PlayCheckpoint | undefined {
+    return this.maps.checkpoints.get(id) as PlayCheckpoint | undefined
+  }
+
+  putCheckpoint(record: PlayCheckpoint): Promise<void> {
+    return this.put('checkpoints', record.id, record)
+  }
+
+  dropCheckpoint(id: string): Promise<void> {
+    return this.drop('checkpoints', id)
+  }
+
+  /** Drop every checkpoint of one play (deleting the play removes its branches too). */
+  async dropCheckpointsOf(playId: string): Promise<void> {
+    const stale = this.checkpoints(playId)
+    for (const checkpoint of stale) {
+      await this.dropCheckpoint(checkpoint.id)
     }
   }
 
