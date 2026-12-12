@@ -1,12 +1,29 @@
 /**
  * Tavern UI store: cross-remount viewing state for the tavern view entry.
- * Business data (characters, lorebooks, presets, plays) lives on the host and
- * is fetched per mount; only navigation and selection survive here.
+ * Business data (characters, lorebooks, presets, plays, player profiles,
+ * checkpoints) lives on the host and is fetched per mount; only navigation
+ * and selection survive here.
  */
 import { defineStore, type StoreDefinition } from '@deepseek-ai/dsh-client-store'
 
-/** Tavern panel tabs inside the view. */
-export type TavernPanel = 'chat' | 'characters' | 'lorebooks' | 'presets' | 'import'
+/**
+ * The ten screens of the left-rail shell. `plays` is the session desk, `chat`
+ * the conversation; `character-detail` shows one character record in full;
+ * the rest mirror the night-voyage design. `memory` / `player-profiles` /
+ * `settings` panels arrive with T5 (the routes already exist so the sidebar
+ * can navigate ahead of their views).
+ */
+export type TavernPanel =
+  | 'plays'
+  | 'chat'
+  | 'characters'
+  | 'character-detail'
+  | 'lorebook'
+  | 'presets'
+  | 'memory'
+  | 'player-profiles'
+  | 'import'
+  | 'settings'
 
 /** Draft settings for a new play. */
 export interface DraftPlay {
@@ -17,13 +34,15 @@ export interface DraftPlay {
 }
 
 export interface TavernStoreState {
-  /** Active panel. */
+  /** Active panel of the left-rail shell. */
   panel: TavernPanel
   /** Current play id shown in the chat panel. */
   playId: string | null
-  /** Selected character record id (characters panel). */
+  /** Selected character record id (characters panel list). */
   selectedCharacterId: string | null
-  /** Selected lorebook record id (lorebooks panel). */
+  /** Character record opened in the detail screen (`character-detail`). */
+  selectedCharacterDetailId: string | null
+  /** Selected lorebook record id (lorebook panel). */
   selectedLorebookId: string | null
   /** Selected preset record id (presets panel). */
   selectedPresetId: string | null
@@ -41,6 +60,7 @@ type TavernActions = {
   setPanel: (d: TavernStoreState, panel: TavernPanel) => void
   setPlayId: (d: TavernStoreState, playId: string | null) => void
   selectCharacter: (d: TavernStoreState, id: string | null) => void
+  openCharacterDetail: (d: TavernStoreState, id: string | null) => void
   selectLorebook: (d: TavernStoreState, id: string | null) => void
   selectPreset: (d: TavernStoreState, id: string | null) => void
   setDraft: (d: TavernStoreState, draft: DraftPlay) => void
@@ -62,9 +82,10 @@ type TavernActions = {
 export function createTavernStore(): StoreDefinition<TavernStoreState, TavernActions> {
   return defineStore({
     init: (): TavernStoreState => ({
-      panel: 'chat',
+      panel: 'plays',
       playId: null,
       selectedCharacterId: null,
+      selectedCharacterDetailId: null,
       selectedLorebookId: null,
       selectedPresetId: null,
       draft: { characterIds: [], lorebookIds: [], narratorEnabled: false },
@@ -76,6 +97,10 @@ export function createTavernStore(): StoreDefinition<TavernStoreState, TavernAct
       setPanel: (d, panel) => { d.panel = panel },
       setPlayId: (d, playId) => { d.playId = playId },
       selectCharacter: (d, id) => { d.selectedCharacterId = id },
+      openCharacterDetail: (d, id) => {
+        d.selectedCharacterDetailId = id
+        d.panel = id !== null ? 'character-detail' : 'characters'
+      },
       selectLorebook: (d, id) => { d.selectedLorebookId = id },
       selectPreset: (d, id) => { d.selectedPresetId = id },
       setDraft: (d, draft) => { d.draft = draft },

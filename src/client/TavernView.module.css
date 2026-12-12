@@ -10,21 +10,54 @@
  * --ds-transition-duration / --ds-ease-in-out). */
 
 .view {
-  /* ── local semantic layer over the DSH tokens ── */
-  --tv-bg: var(--dsw-alias-bg-base);
-  --tv-nav-bg: var(--dsw-alias-bg-module-platform);
-  --tv-surface-card: var(--dsw-alias-bg-layer-2);
+  /* ── night-voyage semantic layer over the DSH tokens ──
+     The --nvt-* names mirror the standalone prototype's token sheet
+     (prototype styles/tokens.css): every component class consumes them, and
+     both they and the legacy --tv-* layer resolve to --dsw-* in the default
+     "follow DSH" mode, so the two layers stay in lockstep until a data-style
+     binding re-points one of them. */
+  --nvt-bg: var(--dsw-alias-bg-base);
+  --nvt-surface: var(--dsw-alias-bg-layer-2);
+  --nvt-surface-2: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+  --nvt-bar: var(--dsw-alias-bg-module-platform);
+  --nvt-accent: var(--dsw-static-amber-500);
+  --nvt-accent-soft: color-mix(in srgb, var(--nvt-accent) 18%, transparent);
+  --nvt-accent-deep: var(--dsw-static-amber-600);
+  --nvt-accent-contrast: var(--dsw-alias-label-primary-foreground);
+  --nvt-text: var(--dsw-alias-label-primary);
+  --nvt-text-muted: var(--dsw-alias-label-secondary);
+  --nvt-text-faint: var(--dsw-alias-label-tertiary);
+  --nvt-border: var(--dsw-alias-border-l2);
+  --nvt-radius-card: 12px;
+  --nvt-radius-btn: 8px;
+  --nvt-radius-window: 14px;
+  --nvt-space-1: 8px;
+  --nvt-space-2: 16px;
+  --nvt-space-3: 24px;
+  --nvt-shadow: var(--dsw-shadow-lv1, 0 1px 3px rgba(0, 0, 0, 0.45));
+  /* Derived accents the classic rules below also consume. */
+  --nvt-accent-border: color-mix(in srgb, var(--nvt-accent) 32%, transparent);
+  --nvt-accent-border-strong: color-mix(in srgb, var(--nvt-accent) 55%, transparent);
+  --nvt-hover: var(--dsw-alias-interactive-bg-hover);
+  --nvt-active: var(--dsw-alias-interactive-bg-active);
+  --nvt-focus: var(--dsw-alias-state-business-primary);
+  --nvt-error: var(--dsw-alias-state-error-primary);
+
+  /* ── legacy semantic layer (existing panel styles keep consuming --tv-*) ── */
+  --tv-bg: var(--nvt-bg);
+  --tv-nav-bg: var(--nvt-bar);
+  --tv-surface-card: var(--nvt-surface);
   --tv-surface-input: var(--dsw-specific-input-major);
   --tv-sidebar-fill: var(--dsw-specific-sidebar-fill);
   --tv-bubble-user: var(--dsw-specific-bubble);
-  --tv-border: var(--dsw-alias-border-l2);
+  --tv-border: var(--nvt-border);
   --tv-border-strong: var(--dsw-alias-border-l3);
-  --tv-text: var(--dsw-alias-label-primary);
-  --tv-text-secondary: var(--dsw-alias-label-secondary);
-  --tv-text-tertiary: var(--dsw-alias-label-tertiary);
+  --tv-text: var(--nvt-text);
+  --tv-text-secondary: var(--nvt-text-muted);
+  --tv-text-tertiary: var(--nvt-text-faint);
   --tv-text-caption: var(--dsw-alias-label-caption);
-  --tv-hover: var(--dsw-alias-interactive-bg-hover);
-  --tv-active: var(--dsw-alias-interactive-bg-active);
+  --tv-hover: var(--nvt-hover);
+  --tv-active: var(--nvt-active);
   --tv-btn-bg: var(--dsw-alias-button-elevated-fill);
   --tv-btn-bg-hover: var(--dsw-alias-interactive-bg-hover-solid);
   --tv-primary-fill: var(--dsw-alias-button-primary-fill);
@@ -33,18 +66,19 @@
   --tv-danger-fill: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
   --tv-danger-fill-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
   --tv-danger-border: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
-  --tv-error: var(--dsw-alias-state-error-primary);
-  --tv-focus: var(--dsw-alias-state-business-primary);
+  --tv-error: var(--nvt-error);
+  --tv-focus: var(--nvt-focus);
   --tv-user-name: var(--dsw-alias-state-business-primary);
   /* Tavern accent: a warm amber note from the DSH static scale. */
-  --tv-accent: var(--dsw-static-amber-500);
-  --tv-accent-text: var(--dsw-static-amber-600);
-  --tv-accent-soft: color-mix(in srgb, var(--tv-accent) 12%, transparent);
-  --tv-accent-border: color-mix(in srgb, var(--tv-accent) 32%, transparent);
-  --tv-accent-border-strong: color-mix(in srgb, var(--tv-accent) 55%, transparent);
+  --tv-accent: var(--nvt-accent);
+  --tv-accent-text: var(--nvt-accent-deep);
+  --tv-accent-soft: var(--nvt-accent-soft);
+  --tv-accent-border: var(--nvt-accent-border);
+  --tv-accent-border-strong: var(--nvt-accent-border-strong);
 
+  /* Left rail + main region, side by side; children own the column flow. */
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   height: 100%;
   min-height: 0;
   background:
@@ -57,7 +91,7 @@
 /* The tavern view roots itself in the shell's composer-overlay contract
    (data-conversation-composer-overlay): under it the scrollport pins the
    view column to the viewport height, so only the tavern's own
-   `.messages` / `.content` columns scroll and the top tab bar plus play
+   `.messages` / `.content` columns scroll and the icon rail plus play
    sidebar never move while reading long text. */
 :global([data-conversation-scroll]) .view {
   height: 100%;
@@ -776,9 +810,27 @@
 }
 
 /* ── classic style: the legacy dark-gold tavern palette. Rebinds the local
-   semantic layer only; every rule above re-resolves automatically. ── */
+   semantic layers only; every rule above re-resolves automatically. ── */
 .view[data-style='classic'] {
   color-scheme: dark;
+  --nvt-bg: #141210;
+  --nvt-surface: rgba(0, 0, 0, 0.28);
+  --nvt-surface-2: rgba(0, 0, 0, 0.4);
+  --nvt-bar: rgba(20, 18, 16, 0.9);
+  --nvt-accent: #d4af37;
+  --nvt-accent-soft: rgba(212, 175, 55, 0.15);
+  --nvt-accent-deep: #d4af37;
+  --nvt-accent-contrast: #201a08;
+  --nvt-accent-border: rgba(212, 175, 55, 0.3);
+  --nvt-accent-border-strong: #d4af37;
+  --nvt-border: rgba(212, 175, 55, 0.25);
+  --nvt-text: #e8e2d4;
+  --nvt-text-muted: #c9bfa3;
+  --nvt-text-faint: #8d846c;
+  --nvt-hover: rgba(212, 175, 55, 0.1);
+  --nvt-active: rgba(212, 175, 55, 0.2);
+  --nvt-focus: #d4af37;
+  --nvt-error: #e06c5e;
   --tv-bg: #141210;
   --tv-nav-bg: rgba(20, 18, 16, 0.9);
   --tv-surface-card: rgba(0, 0, 0, 0.28);
@@ -809,6 +861,438 @@
   --tv-accent-soft: rgba(212, 175, 55, 0.15);
   --tv-accent-border: rgba(212, 175, 55, 0.3);
   --tv-accent-border-strong: #d4af37;
+}
+
+/* ── night-voyage style ("经典夜航"): the warm-gold binding from the 10-screen
+   design sheet, pointed at the --nvt-* layer and mirrored into the --tv-*
+   names the existing panels consume. Same rules, warmer gold. ── */
+.view[data-style='nvt'] {
+  color-scheme: dark;
+  --nvt-bg: #171512;
+  --nvt-surface: #1f1c17;
+  --nvt-surface-2: #272219;
+  --nvt-bar: #12100d;
+  --nvt-accent: #d9b25a;
+  --nvt-accent-soft: #d9b25a2e;
+  --nvt-accent-deep: #c5a04a;
+  --nvt-accent-contrast: #241a08;
+  --nvt-accent-border: rgba(217, 178, 90, 0.32);
+  --nvt-accent-border-strong: #d9b25a;
+  --nvt-border: #2e2a22;
+  --nvt-text: #f3eedf;
+  --nvt-text-muted: #a89e86;
+  --nvt-text-faint: #6b6352;
+  --nvt-hover: #d9b25a1a;
+  --nvt-active: #d9b25a33;
+  --nvt-focus: #d9b25a;
+  --nvt-error: #e06c5e;
+  --nvt-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --tv-bg: var(--nvt-bg);
+  --tv-nav-bg: var(--nvt-bar);
+  --tv-surface-card: var(--nvt-surface);
+  --tv-surface-input: #12100d;
+  --tv-sidebar-fill: #171512;
+  --tv-bubble-user: #272219;
+  --tv-border: var(--nvt-border);
+  --tv-border-strong: rgba(217, 178, 90, 0.4);
+  --tv-text: var(--nvt-text);
+  --tv-text-secondary: var(--nvt-text-muted);
+  --tv-text-tertiary: var(--nvt-text-faint);
+  --tv-text-caption: var(--nvt-text-faint);
+  --tv-hover: var(--nvt-hover);
+  --tv-active: var(--nvt-active);
+  --tv-btn-bg: #d9b25a1a;
+  --tv-btn-bg-hover: #d9b25a38;
+  --tv-primary-fill: #d9b25a;
+  --tv-primary-fill-hover: #c5a04a;
+  --tv-primary-text: #241a08;
+  --tv-danger-fill: rgba(224, 108, 94, 0.08);
+  --tv-danger-fill-hover: rgba(224, 108, 94, 0.18);
+  --tv-danger-border: rgba(224, 108, 94, 0.4);
+  --tv-error: #e06c5e;
+  --tv-focus: #d9b25a;
+  --tv-user-name: #d9b25a;
+  --tv-accent: #d9b25a;
+  --tv-accent-text: #d9b25a;
+  --tv-accent-soft: #d9b25a2e;
+  --tv-accent-border: rgba(217, 178, 90, 0.32);
+  --tv-accent-border-strong: #d9b25a;
+  /* Circular glow motif: two warm halos anchored over the base. */
+  background:
+    radial-gradient(1100px 560px at 82% -8%, var(--nvt-accent-soft), transparent 62%),
+    radial-gradient(700px 420px at -10% 108%, #d9b25a14, transparent 55%),
+    var(--nvt-bg);
+}
+
+/* ── left icon rail (64px night-voyage sidebar) ── */
+.rail {
+  width: 64px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: var(--nvt-space-1) 0;
+  gap: 2px;
+  background: var(--nvt-bar);
+  border-right: 1px solid var(--nvt-border);
+}
+
+.railLogo {
+  text-align: center;
+  font-size: 22px;
+  line-height: 1;
+  padding: var(--nvt-space-1) 0;
+  filter: drop-shadow(0 0 10px var(--nvt-accent-soft));
+}
+
+.railNav {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.railSpacer {
+  flex: 1;
+}
+
+.railItem {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: var(--nvt-radius-btn);
+  background: transparent;
+  color: var(--nvt-text-muted);
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--ds-transition-duration) var(--ds-ease-in-out),
+    color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.railItem:hover {
+  background: var(--nvt-hover);
+  color: var(--nvt-text);
+}
+
+.railItemActive {
+  background: var(--nvt-accent-soft);
+  color: var(--nvt-accent);
+  box-shadow: 0 0 12px var(--nvt-accent-soft);
+}
+
+/* ── shell main region ── */
+.shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Status row under the rail: error / session hint / style picker. */
+.railErrorRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--tv-border);
+  background: var(--tv-nav-bg);
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+/* ── shell screens (TopBar + scrolling body) ── */
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.screenBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.screenTopbar {
+  display: flex;
+  align-items: center;
+  gap: var(--nvt-space-1);
+  padding: var(--nvt-space-1) var(--nvt-space-2);
+  border-bottom: 1px solid var(--tv-border);
+  flex-shrink: 0;
+}
+
+.screenTitle {
+  font: var(--dsw-font-m-18);
+  font-weight: 700;
+  color: var(--tv-accent-text);
+  letter-spacing: 1px;
+}
+
+.screenSubtitle {
+  font: var(--dsw-font-xs-13);
+  color: var(--tv-text-caption);
+}
+
+.screenBack {
+  border: none;
+  background: transparent;
+  color: var(--tv-text-secondary);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--nvt-radius-btn);
+  font: var(--dsw-font-xs-13);
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.screenBack:hover {
+  background: var(--tv-hover);
+  color: var(--tv-text);
+}
+
+.screenSpacer {
+  flex: 1;
+}
+
+.screenSearch {
+  background: var(--tv-surface-input);
+  border: 1px solid var(--tv-border);
+  border-radius: var(--nvt-radius-btn);
+  color: var(--tv-text);
+  padding: 5px 10px;
+  font: var(--dsw-font-xs-13);
+  font-family: inherit;
+  outline: none;
+  width: 180px;
+  transition:
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.screenSearch:focus {
+  border-color: var(--tv-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tv-focus) 18%, transparent);
+}
+
+.screenList {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: var(--nvt-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nvt-space-1);
+}
+
+.screenScroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: var(--nvt-space-2);
+}
+
+/* ── session desk rows (plays screen) ── */
+.deskRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--nvt-border);
+  border-radius: var(--nvt-radius-card);
+  background: var(--nvt-surface);
+  cursor: pointer;
+  transition:
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.deskRow:hover {
+  border-color: var(--nvt-accent-border-strong);
+  box-shadow: var(--nvt-shadow);
+}
+
+.deskRowActive {
+  border-color: var(--nvt-accent);
+  box-shadow: 0 0 10px var(--nvt-accent-soft);
+}
+
+.deskRight {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.deskTime {
+  font: var(--dsw-font-xxs-12);
+  color: var(--tv-text-caption);
+  white-space: nowrap;
+}
+
+.deskBadge {
+  font: var(--dsw-font-xxs-12);
+  color: var(--nvt-accent-contrast);
+  background: var(--nvt-accent);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.deskDelete {
+  border: none;
+  background: transparent;
+  color: var(--tv-text-tertiary);
+  cursor: pointer;
+  padding: 3px 8px;
+  border-radius: var(--nvt-radius-btn);
+  font: var(--dsw-font-xxs-12);
+  transition:
+    background var(--ds-transition-duration) var(--ds-ease-in-out),
+    color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.deskDelete:hover {
+  background: var(--tv-danger-fill);
+  color: var(--tv-error);
+}
+
+/* ── cast bar (characters screen footer) ── */
+.castBar {
+  display: flex;
+  align-items: center;
+  gap: var(--nvt-space-1);
+  padding: var(--nvt-space-1) var(--nvt-space-2);
+  border-top: 1px solid var(--nvt-border);
+  background: var(--nvt-bar);
+  flex-shrink: 0;
+}
+
+.castBarLabel {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--tv-accent-text);
+  white-space: nowrap;
+}
+
+.castBarAvatars {
+  display: flex;
+  align-items: center;
+}
+
+.castBarAvatars > * + * {
+  margin-left: -8px;
+}
+
+.castBarEmpty {
+  font: var(--dsw-font-xxs-12);
+  color: var(--tv-text-caption);
+}
+
+.castBarSpacer {
+  flex: 1;
+}
+
+/* ── avatar (shared) ── */
+.avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--nvt-accent-soft);
+  color: var(--tv-accent-text);
+  overflow: visible;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.avatarImg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.avatarActive {
+  box-shadow: 0 0 0 2px var(--nvt-accent), 0 0 10px var(--nvt-accent-soft);
+}
+
+.avatarBordered {
+  box-shadow: 0 0 0 1.5px var(--nvt-accent-border);
+}
+
+.avatarClickable {
+  cursor: pointer;
+}
+
+.avatarStar {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--nvt-accent-contrast);
+  background: var(--nvt-accent);
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 8px var(--nvt-accent-soft);
+}
+
+/* ── toggle switch ── */
+.toggle {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--nvt-border);
+  background: var(--nvt-surface-2);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition:
+    background var(--ds-transition-duration) var(--ds-ease-in-out),
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.toggleThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--nvt-text-muted);
+  transition:
+    left var(--ds-transition-duration) var(--ds-ease-in-out),
+    background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.toggleOn {
+  background: var(--nvt-accent);
+  border-color: var(--nvt-accent);
+}
+
+.toggleOn .toggleThumb {
+  left: 18px;
+  background: var(--nvt-accent-contrast);
+}
+
+.toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* ── play list with cast avatars ── */
@@ -1724,4 +2208,141 @@
 
 .stopBtn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-danger-text, #c43d3d) 12%, transparent);
+}
+
+/* ── T5 chat extras: presence / checkpoints / group-send / background ───── */
+.extras {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--nvt-border, var(--tv-border));
+  background: var(--nvt-bar, var(--tv-nav-bg));
+}
+
+.extrasRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  flex-wrap: wrap;
+}
+
+.extrasLabel {
+  color: var(--nvt-text-muted, var(--tv-text-secondary));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.extrasAvatars {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.extrasPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--nvt-border, var(--tv-border));
+  border-radius: 12px;
+  background: var(--nvt-surface, var(--tv-surface-card));
+}
+
+.extrasSlider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nvt-text, var(--tv-text));
+  font-size: 13px;
+}
+
+.extrasSlider input[type='range'] {
+  accent-color: var(--nvt-accent, var(--tv-accent));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   T6 — 视觉对齐 + 响应式打磨
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* Static稿两栏内容区用 stretch 让列表/详情各自占满高度并独立滚动；
+   center 会把短内容悬在半空、滚动区不撑满。对齐原型 .v-memory .content。 */
+.screenBody {
+  align-items: stretch;
+}
+
+/* ── 900px：与原型 shell.css 一致的窄窗降级 ────────────────────── */
+@media (max-width: 900px) {
+  .rail {
+    width: 52px;
+  }
+  .railItem {
+    width: 40px;
+    height: 40px;
+    font-size: 17px;
+  }
+  .railLogo {
+    font-size: 19px;
+  }
+
+  /* 两栏屏（经历/玩家档案/设置）窄窗改上下堆叠：
+     列表限高、详情吃掉剩余高度，避免各挤成半宽。 */
+  .screenBody {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .screenBody > .screenList {
+    flex: 0 0 auto;
+    max-height: 34%;
+    border-right: none;
+    border-bottom: 1px solid var(--nvt-border, var(--tv-border));
+  }
+  .screenBody > .screenScroll {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  /* 状态行/栏头/顶栏允许折行，样式切换器与删除按钮不丢失。 */
+  .railErrorRow,
+  .chatHead,
+  .screenTopbar {
+    flex-wrap: wrap;
+  }
+  .screenSearch {
+    width: auto;
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+  .msg {
+    max-width: 95%;
+  }
+}
+
+/* ── 560px：更窄视口二次降级 ───────────────────────────────────── */
+@media (max-width: 560px) {
+  .rail {
+    width: 44px;
+  }
+  .railItem {
+    width: 36px;
+    height: 36px;
+    font-size: 15px;
+  }
+  .screenList,
+  .screenScroll,
+  .messages,
+  .composer {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  }
+  .extrasPanel {
+    padding: 8px;
+  }
+  .extrasSlider {
+    flex-wrap: wrap;
+  }
 }

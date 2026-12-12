@@ -4,7 +4,9 @@
  */
 
 import type {
-  CharacterRecord, Play, Preset, SwipeBranchSummary, TavernState, TavernStyle, TauriTavernImportReport, WorldBookRecord,
+  CharacterRecord, GroupReplyConfig, MemoryEntry, MemorySource, Play, PlayCheckpoint,
+  Preset, StoryPoint, SwipeBranchSummary, TavernState, TavernStyle, TauriTavernImportReport,
+  WorldBookRecord,
 } from '../types.ts'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -54,6 +56,53 @@ export interface PresetPatch {
   raw?: Record<string, unknown>
 }
 
+/** Input for creating/updating a player profile (玩家档案). */
+export interface PlayerProfileInput {
+  name: string
+  description: string
+}
+
+/** Save a story checkpoint at a message or role-turn point. */
+export interface CheckpointSaveInput {
+  point: StoryPoint
+  /** The play's session id at the time of the save (optimistic version). */
+  sourceSessionId: string
+  /** UUID operation id; retries with the same id are idempotent. */
+  requestId: string
+  name: string
+}
+
+/** Fork a new play from a stored checkpoint or a message point. */
+export interface CheckpointBranchInput {
+  requestId: string
+  checkpointId?: string
+  point?: StoryPoint
+  sourceSessionId?: string
+}
+
+/** Save one character's memory book + automatic-review settings. */
+export interface CharacterMemorySaveInput {
+  expectedUpdatedAt: string
+  enabled: boolean
+  book: { entries: MemoryEntry[] }
+  name?: string
+  autoReview?: { enabled: boolean; interval: number }
+  requestReview?: boolean
+  /** Fingerprint returned by draftCharacterMemory, echoed for conflict checks. */
+  draftSource?: MemorySource
+  dismissAutomaticIds?: string[]
+}
+
+/** Result of the memory-summary draft call (经历草稿). */
+export interface MemoryDraftResult {
+  text: string
+  expectedUpdatedAt: string
+  draftSource: MemorySource
+}
+
+/** Client label returned when a checkpoint is stored. */
+export type CheckpointLabel = Pick<PlayCheckpoint, 'id' | 'name' | 'point' | 'createdAt'>
+
 export interface TavernApi {
   state(): Promise<TavernState>
   createCharacter(input: { input?: string; card?: unknown; source?: string; avatar?: string }): Promise<CharacterRecord>
@@ -82,11 +131,16 @@ export interface TavernApi {
     narratorEnabled?: boolean
     multiAgent?: boolean
     greetingIndex?: number
+    playerProfileId?: string
+    groupReply?: GroupReplyConfig
+    authorNote?: string
   }): Promise<Play>
   getPlay(id: string): Promise<Play>
   /** Create or resume the play's director DSH session. */
   activatePlay(id: string): Promise<Play>
-  updatePlay(id: string, patch: Partial<Pick<Play, 'title' | 'lorebookIds' | 'presetId' | 'narratorEnabled' | 'multiAgent' | 'characterIds'>>): Promise<Play>
+  updatePlay(id: string, patch: Partial<Pick<Play,
+    'title' | 'lorebookIds' | 'presetId' | 'narratorEnabled' | 'multiAgent' | 'characterIds'
+    | 'playerProfileId' | 'groupReply' | 'authorNote' | 'greetingIndex'>>): Promise<Play>
   deletePlay(id: string): Promise<void>
   /** Regenerate the last assistant reply as a new swipe variant. */
   retryReply(playId: string): Promise<{ play: Play; branch: SwipeBranchSummary }>
@@ -99,6 +153,19 @@ export interface TavernApi {
   setDefaultPreset(id: string | undefined): Promise<void>
   /** Persist the tavern view style preference. */
   setStyle(style: TavernStyle): Promise<void>
+
+  // ── T5 特色功能 ───────────────────────────────────────────────────────────
+  createPlayerProfile(input: PlayerProfileInput): Promise<{ id: string; name: string; description: string }>
+  updatePlayerProfile(id: string, patch: Partial<PlayerProfileInput>): Promise<{ id: string; name: string; description: string }>
+  deletePlayerProfile(id: string): Promise<void>
+  listCheckpoints(playId: string): Promise<PlayCheckpoint[]>
+  saveCheckpoint(playId: string, input: CheckpointSaveInput): Promise<CheckpointLabel>
+  openCheckpoint(playId: string, checkpointId: string): Promise<{ play: Play }>
+  branchFromCheckpoint(playId: string, input: CheckpointBranchInput): Promise<Play>
+  saveCharacterMemory(playId: string, characterId: string, input: CharacterMemorySaveInput): Promise<Play>
+  draftCharacterMemory(playId: string, input: { characterId: string; startMessageId?: string }): Promise<MemoryDraftResult>
+  enterCharacter(playId: string, input: { characterId: string; expectedUpdatedAt: string }): Promise<Play>
+  sendGroupMessage(playId: string, text: string): Promise<void>
 }
 
 function api(): TavernApi {
@@ -191,6 +258,43 @@ function api(): TavernApi {
       await request('/tavern/settings', {
         method: 'PUT',
         body: JSON.stringify({ style }),
+      })
+    },
+
+    // ── T5 特色功能 ───────────────────────────────────────────────────────────
+    createPlayerProfile: (input) => request('/tavern/player-profiles', {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+    updatePlayerProfile: (id, patch) => request(`/tavern/player-profiles/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify(patch),
+    }),
+    deletePlayerProfile: async (id) => {
+      await request(`/tavern/player-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    },
+    listCheckpoints: (playId) => request<PlayCheckpoint[]>(`/tavern/plays/${encodeURIComponent(playId)}/checkpoints`),
+    saveCheckpoint: (playId, input) => request(`/tavern/plays/${encodeURIComponent(playId)}/messages/checkpoint`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+    openCheckpoint: (playId, checkpointId) => request<{ play: Play }>(`/tavern/plays/${encodeURIComponent(playId)}/checkpoints/${encodeURIComponent(checkpointId)}`, {
+      method: 'POST', body: '{}',
+    }),
+    branchFromCheckpoint: (playId, input) => request<Play>(`/tavern/plays/${encodeURIComponent(playId)}/messages/branch`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+    saveCharacterMemory: (playId, characterId, input) => request<Play>(
+      `/tavern/plays/${encodeURIComponent(playId)}/memories/${encodeURIComponent(characterId)}`,
+      { method: 'PUT', body: JSON.stringify(input) },
+    ),
+    draftCharacterMemory: (playId, input) => request<MemoryDraftResult>(
+      `/tavern/plays/${encodeURIComponent(playId)}/memory-draft`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+    enterCharacter: (playId, input) => request<Play>(`/tavern/plays/${encodeURIComponent(playId)}/enter`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+    sendGroupMessage: async (playId, text) => {
+      await request(`/tavern/plays/${encodeURIComponent(playId)}/group-send`, {
+        method: 'POST', body: JSON.stringify({ text }),
       })
     },
   }

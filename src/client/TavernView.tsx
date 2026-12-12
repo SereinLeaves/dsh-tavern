@@ -5,6 +5,12 @@
  * global current session, and sends through that session's conversation
  * service; the library panels manage characters / world books / presets
  * through the host route.
+ *
+ * Shell: a 64px left icon rail plus a main region routing the ten
+ * night-voyage screens. The five existing panels mount unchanged; PlayList
+ * and CharacterDetail were extracted from ChatPanel / CharacterPanel; the
+ * memory / player-profiles / settings screens arrive with T5 (T3's host
+ * state already carries the data they will read).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -17,11 +23,17 @@ import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/clie
 import type { PlaySummary, SwipeBranchSummary, TavernState, TavernStyle } from '../types.ts'
 import { tavernApi, type TavernApi } from './api.ts'
 import type { createTavernStore } from './store.ts'
+import { Sidebar, type SidebarItem } from './components/Sidebar.tsx'
 import { ChatPanel } from './components/ChatPanel.tsx'
 import { CharacterPanel } from './components/CharacterPanel.tsx'
+import { CharacterDetail } from './components/CharacterDetail.tsx'
 import { LorebookPanel } from './components/LorebookPanel.tsx'
 import { PresetPanel } from './components/PresetPanel.tsx'
 import { TauriTavernImportPanel } from './components/TauriTavernImportPanel.tsx'
+import { PlayList } from './components/PlayList.tsx'
+import { MemoryView } from './components/MemoryView.tsx'
+import { PlayerProfilesView } from './components/PlayerProfilesView.tsx'
+import { SettingsView } from './components/SettingsView.tsx'
 import { Empty } from './components/common.tsx'
 import css from './TavernView.module.css'
 
@@ -269,6 +281,21 @@ function useChatSnapshot(source: ObservableSnapshot<ChatSnapshot | undefined> | 
   )
 }
 
+/** Left-rail entries: the five desk/library screens, then the utility screens. */
+const RAIL_ITEMS: readonly SidebarItem[] = [
+  { panel: 'plays', icon: '💬', title: '酒馆' },
+  { panel: 'characters', icon: '👤', title: '角色' },
+  { panel: 'lorebook', icon: '📖', title: '世界书' },
+  { panel: 'presets', icon: '🎛️', title: '预设' },
+  { panel: 'memory', icon: '🧭', title: '经历' },
+]
+
+const RAIL_FOOTER_ITEMS: readonly SidebarItem[] = [
+  { panel: 'player-profiles', icon: '🎭', title: '玩家档案' },
+  { panel: 'import', icon: '📥', title: '导入' },
+  { panel: 'settings', icon: '⚙️', title: '设置' },
+]
+
 export function TavernView({
   useStore,
   actions,
@@ -278,6 +305,7 @@ export function TavernView({
   const panel = useStore(s => s.panel)
   const playId = useStore(s => s.playId)
   const selectedCharacterId = useStore(s => s.selectedCharacterId)
+  const selectedCharacterDetailId = useStore(s => s.selectedCharacterDetailId)
   const selectedLorebookId = useStore(s => s.selectedLorebookId)
   const selectedPresetId = useStore(s => s.selectedPresetId)
   const error = useStore(s => s.error)
@@ -327,6 +355,10 @@ export function TavernView({
     }
   }, [actions, state])
 
+  const onPlayChanged = useCallback((id: string): void => {
+    selectPlay(id)
+  }, [selectPlay])
+
   const createPlay = useCallback(async (
     title: string,
     characterIds: string[],
@@ -334,9 +366,14 @@ export function TavernView({
     presetId: string | undefined,
     narratorEnabled: boolean,
     multiAgent: boolean,
+    playerProfileId: string | undefined,
+    groupReply: { main: 'auto' | 'click'; others: 'auto' | 'click' },
   ): Promise<void> => {
     try {
-      const created = await tavernApi.createPlay({ title, characterIds, lorebookIds, presetId, narratorEnabled, multiAgent })
+      const created = await tavernApi.createPlay({
+        title, characterIds, lorebookIds, presetId, narratorEnabled, multiAgent,
+        playerProfileId, groupReply,
+      })
       await refresh()
       actions.setPlayId(created.id)
       actions.setPanel('chat')
@@ -420,7 +457,7 @@ export function TavernView({
   // Trajectory view uses): the resident scrollport then constrains the view
   // column to the viewport (viewArea flex 1 1 0 / min-height 0 / overflow
   // hidden), so `.view`'s 100% height chain is definite and only the
-  // tavern's own .messages/.content columns scroll — the tab bar and play
+  // tavern's own .messages/.content columns scroll — the icon rail and play
   // sidebar stay pinned. Hand-pinning the scrollport here instead (inline
   // overflow hidden) breaks that chain: the view then wraps in
   // height-auto flow, grows with the transcript, and its own .messages
@@ -551,148 +588,225 @@ export function TavernView({
     })
   }, [activeHandle, actions])
 
+  /** Shared character choice projection for the desk / chat / cast picker. */
+  const characterChoices = useMemo(
+    () => state?.characters.map(c => ({
+      id: c.id,
+      name: c.card.data.name,
+      avatar: c.avatar,
+      description: c.card.data.description,
+      personality: c.card.data.personality,
+      tags: c.card.data.tags,
+    })) ?? [],
+    [state],
+  )
+
+  /** The panel the main region renders; the screen switch is a pure route. */
+  const renderPanel = (): JSX.Element => {
+    if (loading) return <div className={css.screenBody}><Empty text="正在加载酒馆…" /></div>
+    if (state === null) return <div className={css.screenBody}><Empty text="酒馆数据不可用" /></div>
+    switch (panel) {
+      case 'plays':
+        return (
+          <PlayList
+            plays={state.plays}
+            characters={characterChoices}
+            activePlayId={playId}
+            onSelectPlay={selectPlay}
+            onCreatePlay={() => actions.setPanel('characters')}
+            onDeletePlay={id => void deletePlay(id)}
+          />
+        )
+      case 'chat':
+        return (
+          <ChatPanel
+            api={tavernApi}
+            plays={state.plays}
+            characters={characterChoices}
+            lorebooks={state.lorebooks.map(b => ({
+              id: b.id,
+              name: b.name,
+              description: b.book.description,
+              entryCount: b.book.entries.length,
+            }))}
+            presets={state.presets.map(p => ({ id: p.id, name: p.name }))}
+            playerProfiles={state.playerProfiles.map(p => ({ id: p.id, name: p.name }))}
+            activePlayId={playId}
+            activePlayTitle={activePlay?.title}
+            multiAgentAvailable={state.multiAgentAvailable}
+            messages={messages}
+            activeSessionId={activeHandle?.session.sessionId}
+            running={running}
+            swipe={swipe}
+            branching={branching}
+            onRetry={retryReply}
+            onSwipe={swipeReply}
+            onCancel={cancelRun}
+            onEditAssistant={editAssistant}
+            onEditUserRetry={editUserRetry}
+            onSelectPlay={selectPlay}
+            onGoToCharacters={() => actions.setPanel('characters')}
+            onGoToLorebooks={() => actions.setPanel('lorebook')}
+            onCreatePlay={createPlay}
+            onDeletePlay={deletePlay}
+            onSend={async (text) => {
+              actions.setError(null)
+              try {
+                if (activePlay === null || activeHandle === undefined) {
+                  throw new Error('请先选择一个酒馆会话')
+                }
+                await activeHandle.conversation.send(text)
+              } catch (e) {
+                actions.setError(e instanceof Error ? e.message : String(e))
+                // Surface *and* reject (same contract as onCreatePlay): the
+                // rail error slot shows why, and the composer learns the text
+                // never left the client so it can hand the draft back.
+                throw e
+              }
+            }}
+            onChanged={() => void refresh().catch(e => actions.setError(e instanceof Error ? e.message : String(e)))}
+            onError={actions.setError}
+            onPlayChanged={onPlayChanged}
+          />
+        )
+      case 'characters':
+        return (
+          <CharacterPanel
+            api={tavernApi}
+            characters={state.characters}
+            selectedId={selectedCharacterId}
+            onSelect={actions.selectCharacter}
+            onChanged={refresh}
+            onError={actions.setError}
+          />
+        )
+      case 'character-detail':
+        return (
+          <CharacterDetail
+            api={tavernApi}
+            character={state.characters.find(c => c.id === selectedCharacterDetailId)}
+            onBack={() => actions.setPanel('characters')}
+            onChanged={refresh}
+            onError={actions.setError}
+          />
+        )
+      case 'lorebook':
+        return (
+          <LorebookPanel
+            api={tavernApi}
+            lorebooks={state.lorebooks}
+            selectedId={selectedLorebookId}
+            onSelect={actions.selectLorebook}
+            onChanged={refresh}
+            onError={actions.setError}
+          />
+        )
+      case 'presets':
+        return (
+          <PresetPanel
+            api={tavernApi}
+            presets={state.presets}
+            selectedId={selectedPresetId}
+            defaultPresetId={state.defaultPresetId}
+            onSelect={actions.selectPreset}
+            onChanged={refresh}
+            onError={actions.setError}
+          />
+        )
+      case 'import':
+        return (
+          <TauriTavernImportPanel
+            api={tavernApi}
+            onChanged={refresh}
+            onError={actions.setError}
+          />
+        )
+      case 'memory':
+        return (
+          <MemoryView
+            api={tavernApi}
+            plays={state.plays}
+            activePlayId={playId}
+            characters={characterChoices}
+            onSelectPlay={selectPlay}
+            onChanged={() => void refresh().catch(e => actions.setError(e instanceof Error ? e.message : String(e)))}
+            onError={actions.setError}
+          />
+        )
+      case 'player-profiles':
+        return (
+          <PlayerProfilesView
+            api={tavernApi}
+            profiles={state.playerProfiles}
+            onChanged={() => void refresh().catch(e => actions.setError(e instanceof Error ? e.message : String(e)))}
+            onError={actions.setError}
+          />
+        )
+      case 'settings':
+        return (
+          <SettingsView
+            api={tavernApi}
+            plays={state.plays}
+            activePlayId={playId}
+            presets={state.presets.map(p => ({ id: p.id, name: p.name }))}
+            style={style}
+            onStyle={changeStyle}
+            onSelectPlay={selectPlay}
+            onGoToImport={() => actions.setPanel('import')}
+            onChanged={() => void refresh().catch(e => actions.setError(e instanceof Error ? e.message : String(e)))}
+            onError={actions.setError}
+          />
+        )
+      default: {
+        const title = RAIL_ITEMS.concat(RAIL_FOOTER_ITEMS).find(item => item.panel === panel)?.title ?? '屏幕'
+        return (
+          <div className={css.screen}>
+            <div className={css.screenTopbar}>
+              <span className={css.screenTitle}>{title}</span>
+            </div>
+            <div className={css.screenList}>
+              <Empty text="此屏幕暂未实现。" />
+            </div>
+          </div>
+        )
+      }
+    }
+  }
+
   return (
     <div ref={rootRef} className={css.view} data-style={style} data-conversation-composer-overlay="">
-      <div className={css.nav}>
-        <span className={css.navTitle}>🏮 酒馆</span>
-        {([
-          ['chat', '会话'],
-          ['characters', '角色'],
-          ['lorebooks', '世界书'],
-          ['presets', '预设'],
-          ['import', '导入'],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`${css.navTab} ${panel === key ? css.navTabActive : ''}`}
-            onClick={() => actions.setPanel(key)}
-          >
-            {label}
-          </button>
-        ))}
-        <span className={css.navSpacer} />
-        <label className={css.stylePicker} title="切换酒馆样式（跟随 DSH 主题或经典暗金）">
-          <span>样式</span>
-          <select
-            className={css.styleSelect}
-            value={style}
-            onChange={event => changeStyle(event.target.value as TavernStyle)}
-          >
-            <option value="dsh">跟随 DSH</option>
-            <option value="classic">经典酒馆</option>
-          </select>
-        </label>
-        {error !== null && (
-          <span className={css.navError} title={error}>⚠ {error}</span>
-        )}
-        {!loading && state !== null && (
-          <span className={css.hint} style={{ marginRight: 8 }}>
-            会话 {displaySessionId !== undefined ? displaySessionId.slice(0, 12) : '（无）'}
-          </span>
-        )}
-      </div>
-
-      {loading ? (
-        <div className={css.content}><Empty text="正在加载酒馆…" /></div>
-      ) : state === null ? (
-        <div className={css.content}><Empty text="酒馆数据不可用" /></div>
-      ) : (
-        <div className={css.body} style={{ border: 'none' }}>
-          {panel === 'chat' && (
-            <ChatPanel
-              api={tavernApi}
-              plays={state.plays}
-              characters={state.characters.map(c => ({
-                id: c.id,
-                name: c.card.data.name,
-                avatar: c.avatar,
-                description: c.card.data.description,
-                personality: c.card.data.personality,
-                tags: c.card.data.tags,
-              }))}
-              lorebooks={state.lorebooks.map(b => ({
-                id: b.id,
-                name: b.name,
-                description: b.book.description,
-                entryCount: b.book.entries.length,
-              }))}
-              presets={state.presets.map(p => ({ id: p.id, name: p.name }))}
-              activePlayId={playId}
-              activePlayTitle={activePlay?.title}
-              multiAgentAvailable={state.multiAgentAvailable}
-              messages={messages}
-              activeSessionId={activeHandle?.session.sessionId}
-              running={running}
-              swipe={swipe}
-              branching={branching}
-              onRetry={retryReply}
-              onSwipe={swipeReply}
-              onCancel={cancelRun}
-              onEditAssistant={editAssistant}
-              onEditUserRetry={editUserRetry}
-              onSelectPlay={selectPlay}
-              onGoToCharacters={() => actions.setPanel('characters')}
-              onGoToLorebooks={() => actions.setPanel('lorebooks')}
-              onCreatePlay={createPlay}
-              onDeletePlay={deletePlay}
-              onSend={async (text) => {
-                actions.setError(null)
-                try {
-                  if (activePlay === null || activeHandle === undefined) {
-                    throw new Error('请先选择一个酒馆会话')
-                  }
-                  await activeHandle.conversation.send(text)
-                } catch (e) {
-                  actions.setError(e instanceof Error ? e.message : String(e))
-                  // Surface *and* reject (same contract as onCreatePlay): the
-                  // nav slot shows why, and the composer learns the text never
-                  // left the client so it can hand the draft back.
-                  throw e
-                }
-              }}
-            />
+      <Sidebar
+        current={panel}
+        items={RAIL_ITEMS}
+        footerItems={RAIL_FOOTER_ITEMS}
+        onSelect={actions.setPanel}
+      />
+      <div className={css.shell}>
+        <div className={css.railErrorRow}>
+          {error !== null && (
+            <span className={css.navError} title={error}>⚠ {error}</span>
           )}
-          {panel === 'characters' && (
-            <CharacterPanel
-              api={tavernApi}
-              characters={state.characters}
-              selectedId={selectedCharacterId}
-              onSelect={actions.selectCharacter}
-              onChanged={refresh}
-              onError={actions.setError}
-            />
+          {!loading && state !== null && (
+            <span className={css.hint}>
+              会话 {displaySessionId !== undefined ? displaySessionId.slice(0, 12) : '（无）'}
+            </span>
           )}
-          {panel === 'lorebooks' && (
-            <LorebookPanel
-              api={tavernApi}
-              lorebooks={state.lorebooks}
-              selectedId={selectedLorebookId}
-              onSelect={actions.selectLorebook}
-              onChanged={refresh}
-              onError={actions.setError}
-            />
-          )}
-          {panel === 'presets' && (
-            <PresetPanel
-              api={tavernApi}
-              presets={state.presets}
-              selectedId={selectedPresetId}
-              defaultPresetId={state.defaultPresetId}
-              onSelect={actions.selectPreset}
-              onChanged={refresh}
-              onError={actions.setError}
-            />
-          )}
-          {panel === 'import' && (
-            <TauriTavernImportPanel
-              api={tavernApi}
-              onChanged={refresh}
-              onError={actions.setError}
-            />
-          )}
+          <span style={{ flex: 1 }} />
+          <label className={css.stylePicker} title="切换酒馆样式（跟随 DSH 主题或经典夜航暖金）">
+            <span>样式</span>
+            <select
+              className={css.styleSelect}
+              value={style}
+              onChange={event => changeStyle(event.target.value as TavernStyle)}
+            >
+              <option value="dsh">跟随 DSH</option>
+              <option value="classic">经典酒馆</option>
+              <option value="nvt">经典夜航</option>
+            </select>
+          </label>
         </div>
-      )}
+        {renderPanel()}
+      </div>
     </div>
   )
 }

@@ -4,11 +4,13 @@
  * DSH session — sending routes through the conversation service.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PlaySummary, SwipeBranchSummary } from '../../types.ts'
+import type { ReactNode } from 'react'
+import type { GroupReplyConfig, PlaySummary, SwipeBranchSummary } from '../../types.ts'
 import type { TavernApi } from '../api.ts'
 import { avatarSrc } from '../avatar.ts'
 import type { ViewMessage } from '../TavernView.tsx'
 import css from '../TavernView.module.css'
+import { ChatExtras, type PresenceCharacter } from './ChatExtras.tsx'
 import { Button, Empty, Field, Select, Spinner, confirmAction } from './common.tsx'
 
 /** A compact character card view used by the cast picker. */
@@ -34,6 +36,8 @@ export interface ChatPanelProps {
   characters: CharacterChoice[]
   lorebooks: LorebookChoice[]
   presets: { id: string; name: string }[]
+  /** Player profiles for the {{user}} dropdown in the creation form. */
+  playerProfiles: { id: string; name: string }[]
   activePlayId: string | null
   activePlayTitle: string | undefined
   /** Whether the agent-loop factory is live; multi-agent creation requires it. */
@@ -65,6 +69,8 @@ export interface ChatPanelProps {
     presetId: string | undefined,
     narratorEnabled: boolean,
     multiAgent: boolean,
+    playerProfileId: string | undefined,
+    groupReply: GroupReplyConfig,
   ) => Promise<void>
   onDeletePlay: (id: string) => Promise<void>
   onSend: (content: string) => Promise<void>
@@ -72,6 +78,13 @@ export interface ChatPanelProps {
   onGoToCharacters: () => void
   /** Open the world-book library when no books are available. */
   onGoToLorebooks: () => void
+  /** T5: refresh host data after a checkpoint/group mutation. */
+  onChanged: () => void
+  onError: (message: string) => void
+  /** T5: a branch created a new play — switch the view to it. */
+  onPlayChanged: (id: string) => void
+  /** T5: optional renderer for reasoning text (official translation component). */
+  reasoningView?: (text: string, streaming: boolean) => ReactNode
 }
 
 function firstGrapheme(value: string): string {
@@ -235,6 +248,9 @@ export function ChatPanel(props: ChatPanelProps) {
   const [presetId, setPresetId] = useState<string | undefined>(undefined)
   const [narratorEnabled, setNarratorEnabled] = useState(false)
   const [multiAgent, setMultiAgent] = useState(true)
+  const [playerProfileId, setPlayerProfileId] = useState<string | undefined>(undefined)
+  const [groupMain, setGroupMain] = useState<'auto' | 'click'>('auto')
+  const [groupOthers, setGroupOthers] = useState<'auto' | 'click'>('auto')
   const [creating, setCreating] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
 
@@ -334,6 +350,8 @@ export function ChatPanel(props: ChatPanelProps) {
         presetId,
         narratorEnabled,
         multiAgent && props.multiAgentAvailable,
+        playerProfileId,
+        { main: groupMain, others: groupOthers },
       )
       setTitle('')
       setSelectedIds([])
@@ -473,6 +491,33 @@ export function ChatPanel(props: ChatPanelProps) {
                     placeholder="（使用默认模型）"
                   />
                 </Field>
+                <Field label="玩家档案（展开 {{user}}）">
+                  <Select
+                    value={playerProfileId}
+                    onChange={setPlayerProfileId}
+                    options={props.playerProfiles.map(profile => ({ value: profile.id, label: profile.name }))}
+                    placeholder="（不指定）"
+                  />
+                </Field>
+              </div>
+
+              <div className={css.createModes}>
+                <div className={css.modeCard}>
+                  <span className={css.modeCardTitle}>群聊选项</span>
+                  <span className={css.modeCardText}>主角与其余角色的自动接话策略</span>
+                  <div className={css.extrasRow}>
+                    <span className={css.extrasLabel}>主角</span>
+                    <select className={css.fieldSelect} value={groupMain} onChange={e => setGroupMain(e.target.value as 'auto' | 'click')}>
+                      <option value="auto">自动接话</option>
+                      <option value="click">仅点击接话</option>
+                    </select>
+                    <span className={css.extrasLabel}>其他角色</span>
+                    <select className={css.fieldSelect} value={groupOthers} onChange={e => setGroupOthers(e.target.value as 'auto' | 'click')}>
+                      <option value="auto">自动接话</option>
+                      <option value="click">仅点击接话</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <div className={css.lorebookPicker}>
@@ -730,6 +775,15 @@ export function ChatPanel(props: ChatPanelProps) {
                 删除
               </Button>
             </div>
+            <ChatExtras
+              api={props.api}
+              play={props.plays.find(p => p.id === props.activePlayId)}
+              characters={props.characters as PresenceCharacter[]}
+              messageIds={props.messages.filter(m => m.messageId !== undefined).map(m => m.messageId!)}
+              onChanged={props.onChanged}
+              onError={props.onError}
+              onPlayChanged={props.onPlayChanged}
+            />
             <div
               className={css.messages}
               ref={listRef}
@@ -752,6 +806,7 @@ export function ChatPanel(props: ChatPanelProps) {
                   onRetry={props.onRetry}
                   onSwipe={props.onSwipe}
                   onSaveEdit={saveEdit}
+                  reasoningView={props.reasoningView}
                 />
               ))}
               <div aria-hidden="true" />
@@ -807,11 +862,23 @@ export function ChatPanel(props: ChatPanelProps) {
   )
 }
 
-/** Collapsible reasoning (思维链) block for one reply. */
-function ThinkingBlock(props: { text: string; streaming: boolean }) {
+/** Collapsible reasoning (思维链) block for one reply.
+ * `reasoningView` is the optional official-translation renderer; when absent
+ * the raw text is shown. The wrapper opts out of browser auto-translation so
+ * technical tokens are not mangled.
+ */
+function ThinkingBlock(props: {
+  text: string
+  streaming: boolean
+  reasoningView?: (text: string, streaming: boolean) => ReactNode
+}) {
   const [open, setOpen] = useState(false)
+  const [showOriginal, setShowOriginal] = useState(false)
+  const translated = props.reasoningView !== undefined && !showOriginal
+    ? props.reasoningView(props.text, props.streaming)
+    : props.text
   return (
-    <div className={`${css.thinking} ${open ? css.thinkingOpen : ''}`}>
+    <div className={`${css.thinking} ${open ? css.thinkingOpen : ''} notranslate`} translate="no">
       <button
         type="button"
         className={css.thinkingToggle}
@@ -820,8 +887,17 @@ function ThinkingBlock(props: { text: string; streaming: boolean }) {
       >
         <span className={css.thinkingCaret}>{open ? '▾' : '▸'}</span>
         {props.streaming ? '思维链 · 思考中…' : '思维链'}
+        {props.reasoningView !== undefined && open && (
+          <button
+            type="button"
+            className={css.msgActionBtn}
+            onClick={e => { e.stopPropagation(); setShowOriginal(v => !v) }}
+          >
+            {showOriginal ? '译文' : '原文'}
+          </button>
+        )}
       </button>
-      {open && <div className={css.thinkingBody}>{props.text}</div>}
+      {open && <div className={`${css.thinkingBody} notranslate`}>{translated}</div>}
     </div>
   )
 }
@@ -860,6 +936,7 @@ interface MessageRowProps {
   onSwipe: (step: 1 | -1) => void
   /** Save an edit; the row reports its own address so the parent needs no closure. */
   onSaveEdit: (messageId: string, kind: ViewMessage['kind'], text: string) => void
+  reasoningView?: (text: string, streaming: boolean) => ReactNode
 }
 
 /**
@@ -878,6 +955,7 @@ function sameMessageRow(prev: MessageRowProps, next: MessageRowProps): boolean {
     && prev.onRetry === next.onRetry
     && prev.onSwipe === next.onSwipe
     && prev.onSaveEdit === next.onSaveEdit
+    && prev.reasoningView === next.reasoningView
     && a.id === b.id
     && a.kind === b.kind
     && a.name === b.name
@@ -925,7 +1003,7 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         {streaming && <Spinner />}
       </span>
       {message.thinking !== undefined && (
-        <ThinkingBlock text={message.thinking} streaming={streaming} />
+        <ThinkingBlock text={message.thinking} streaming={streaming} reasoningView={props.reasoningView} />
       )}
       {message.text !== '' && (editing ? (
         <div className={css.editArea}>
